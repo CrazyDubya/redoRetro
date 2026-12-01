@@ -42,6 +42,36 @@ class HouseholdObligationTests(unittest.TestCase):
         self.assertEqual(len([event for event in world.explain(trade.id) if event.description == "household food acquisition allowance"]), 2)
         self.assertAlmostEqual(money_totals(world)["total"], cash_before)
 
+    def test_failed_purchase_returns_unspent_allowance_to_household(self) -> None:
+        from unittest import mock
+
+        world = build_household_world(seed=92).world
+        actor = world.actors["citizen-8"]
+        household = world.households[actor.household_id]
+        world.pay("warehouse-business", household.id, 100)
+        world.move_actor(actor.id, household.residence_id, reason="fixture shopper starts at home")
+        if actor.money:
+            world.pay(actor.id, household.id, actor.money)
+        cost = quote(world, "shop-market", "bread", 1, side="buy").total
+        pooled_before = household.cash
+        cash_before = money_totals(world)["total"]
+        self.assertTrue(fund_household_shopper(world, actor.id, cost))
+        world.move_actor(actor.id, "shop", reason="fixture shopper reached an empty market")
+        for _ in range(3):
+            # Each attempt is funded again at the market, as a fresh trip would be.
+            actor.traveling_to = None
+            actor.active_task = "acquire food"
+            with mock.patch("redos.runtime.buy", side_effect=ValueError("no bread")):
+                _complete_food_task(world, actor)
+            self.assertEqual(actor.active_task, "return with food")
+            self.assertAlmostEqual(actor.money, 0.0)
+            self.assertNotIn(actor.id, world.runtime.get("_household_shopping_causes", {}))
+            self.assertAlmostEqual(household.cash, pooled_before)
+        self.assertAlmostEqual(household.cash, pooled_before)
+        self.assertAlmostEqual(money_totals(world)["total"], cash_before)
+        refund = next(event for event in reversed(world.events) if event.description == "unused household food allowance returned")
+        self.assertIn("household food acquisition allowance", {event.description for event in world.explain(refund.id)})
+
     def test_delivery_follows_older_actual_lot_not_latest_purchase(self) -> None:
         world = build_household_world(seed=93).world
         actor = world.actors["citizen-8"]
@@ -126,6 +156,22 @@ class HouseholdObligationTests(unittest.TestCase):
         advance_household_support(world)
         self.assertEqual(len(world.obligations), 1)
         self.assertEqual(previous_cash - world.actors[duty.supporter_id].money, duty.amount)
+
+    def test_support_period_cannot_be_registered_before_it_is_due(self) -> None:
+        world = build_household_world(seed=91).world
+        duty = world.support_duties["household-support"]
+        advance_household_support(world)
+        self.assertGreater(duty.next_due_at, world.now)
+        early = Obligation(f"support:{duty.id}:{duty.next_due_at.isoformat()}", duty.supporter_id,
+                           duty.household_id, duty.jurisdiction_place_id, duty.amount, duty.next_due_at, duty.id)
+        before = _payload_for(world)
+        with self.assertRaisesRegex(ValueError, "not yet due"):
+            world.add(early)
+        self.assertEqual(_payload_for(world), before)
+        cancel_support(world, duty.id)
+        world.advance_hours(48)
+        advance_household_support(world)
+        self.assertNotIn(early.id, world.obligations)
 
     def test_future_support_obligation_ids_cannot_be_claimed_by_other_records(self) -> None:
         from dataclasses import replace

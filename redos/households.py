@@ -65,6 +65,10 @@ def register_obligation(world: World, obligation: Obligation) -> Obligation:
         raise ValueError("source duty cannot create new obligations")
     if obligation.due_at != world.support_duties[obligation.source_id].next_due_at:
         raise ValueError("obligation is not the next scheduled support period")
+    if obligation.due_at > world.now:
+        # A receivable exists only once its period is due, so cancelling the
+        # duty can never leave a future period behind to be charged later.
+        raise ValueError("support period is not yet due")
     world.obligations[obligation.id] = obligation
     event = world.record("obligation_created", f"{obligation.debtor_id} owes {obligation.creditor_id}",
                          actors=[obligation.debtor_id, obligation.creditor_id], entities=[obligation.id, obligation.source_id],
@@ -283,6 +287,22 @@ def fund_household_shopper(world: World, actor_id: str, cost: float) -> bool:
     funding = world.runtime.setdefault("_household_shopping_causes", {})
     funding[actor.id] = (*funding.get(actor.id, ()), allowance.id)
     return True
+
+
+def refund_household_shopper(world: World, actor_id: str) -> float:
+    """Return a shopper's unspent household allowance after a failed purchase."""
+    actor = world.actors[actor_id]
+    household = world.households.get(actor.household_id or "")
+    funding = world.runtime.get("_household_shopping_causes", {}).pop(actor_id, ())
+    if household is None or not funding:
+        return 0.0
+    by_id = {event.id: event for event in world.events}
+    funded = sum(by_id[event_id].data.get("amount", 0.0) for event_id in funding if event_id in by_id)
+    refund = min(funded, actor.money)
+    if refund <= 1e-9:
+        return 0.0
+    world.pay(actor_id, household.id, refund, causes=funding, reason="unused household food allowance returned")
+    return refund
 
 
 def household_food_evidence(world: World, household_id: str, quantity: float) -> tuple[tuple[str, ...], tuple[str, ...]]:
