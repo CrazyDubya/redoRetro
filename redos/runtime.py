@@ -20,7 +20,7 @@ from .insurance import advance_claims
 from .merchant import evaluate_merchant_route
 from .ocean import book_ocean_trade
 from .market import buy, quote, refresh_market
-from .households import advance_household_support, fund_household_shopper, household_food_evidence
+from .households import advance_household_support, fund_household_shopper, household_food_evidence, refund_household_shopper
 from .model import Actor, World, require_finite
 from .realestate import advance_rents
 from .simulation import _start_next_leg, route_path, tick
@@ -141,6 +141,8 @@ def _complete_food_task(world: World, actor: Actor) -> None:
                 actor.current_activity = actor.intention = "return with food"
                 _start_next_leg(world, actor, household.residence_id)
             except ValueError:
+                if household.arrangement != "unspecified":
+                    refund_household_shopper(world, actor.id)
                 world.record("need_unmet", f"{actor.id} could not afford or find household food", actors=[actor.id], entities=[household.id])
                 actor.active_task = "return with food"
                 actor.task_target_location_id = household.residence_id
